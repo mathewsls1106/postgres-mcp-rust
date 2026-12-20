@@ -293,6 +293,62 @@ REVOKE SELECT ON public.usuarios_credenciales FROM ia_lector;
 
 ---
 
+## ⚡ Benchmark: Python vs Rust
+
+Comparación contra la versión Python ([mathewsls/mcp-postgresql](https://github.com/mathewsls/mcp-postgresql), FastMCP + psycopg), ejecutando ambos servidores en nativo por stdio contra el mismo PostgreSQL 17 local (tabla `clientes` con 100.000 filas + 31 tablas). 100 iteraciones por escenario (30 en el de 10k filas), mediana (p50). Rust en `--release` con `MAX_ROWS=100000` para que no recorte resultados.
+
+| Métrica | Python | Rust | Mejora |
+|---|---:|---:|---:|
+| Arranque hasta `initialize` (mediana de 10) | 367 ms | **3.9 ms** | ~95x |
+| Memoria RSS en reposo | 64 MB | **8 MB** | 8x |
+| Memoria RSS pico | 83 MB | **56 MB** | 1.5x |
+| `get_schema` (31 tablas) | 23.2 ms | **1.3 ms** | 18x |
+| `SELECT` 1 fila por PK | 17.2 ms | **0.25 ms** | ~68x |
+| `SELECT` 500 filas | 20.6 ms | **5.0 ms** | 4x |
+| `SELECT` 10.000 filas | 42.5 ms | **38.7 ms** | 1.1x |
+| Agregación sobre 100k filas | 35.9 ms | **16.2 ms** | 2.2x |
+| Ráfaga de 50 consultas concurrentes (500 filas c/u) | 952 ms | **52 ms** | 18x |
+| Imagen Docker | 494 MB | **48 MB** | 10x |
+
+**Por qué la diferencia:**
+
+- **Pool de conexiones**: Python abre una conexión nueva a Postgres en cada llamada; Rust reutiliza un pool (`sqlx`). Por eso las consultas pequeñas pasan de ~17 ms a menos de 1 ms.
+- **Concurrencia**: Python atiende las peticiones prácticamente en serie; Rust las reparte entre las conexiones del pool.
+- **Arranque**: sin intérprete ni imports, el binario responde en milisegundos (importante porque el cliente MCP lanza el servidor en cada sesión).
+- **Consultas grandes**: con 10k filas casi empatan; domina serializar y transmitir los datos.
+
+**Tamaño de respuesta:** con 10k filas Rust devuelve ~2.1 MB (JSON con indentación y nombres de columna por fila) frente a ~1.6 MB de Python (texto separado por comas, sin tipos ni `NULL` distinguibles). Más bytes = más tokens para la IA.
+
+**Limitaciones:** una sola máquina, Postgres en localhost (con una base remota la latencia de red pesa más y el pool de Rust gana aún más), Python 3.14 del sistema.
+
+### Reproducir
+
+```bash
+# 1. Postgres de prueba con datos
+docker run -d --name pg-bench -e POSTGRES_PASSWORD=test -p 5433:5432 postgres:17
+docker exec -i pg-bench psql -U postgres <<'SQL'
+CREATE TABLE clientes (id serial primary key, nombre text, email text, saldo numeric(12,2), creado timestamptz default now(), activo bool);
+INSERT INTO clientes (nombre,email,saldo,activo)
+  SELECT 'cliente '||g, 'c'||g||'@x.com', (g*1.37)::numeric(12,2), g%2=0 FROM generate_series(1,100000) g;
+DO $$ BEGIN FOR i IN 1..30 LOOP EXECUTE format('CREATE TABLE tabla_%s (id int, a text, b int, c date, d jsonb)', i); END LOOP; END $$;
+ANALYZE;
+SQL
+
+# 2. Versión Python
+git clone https://github.com/mathewsls/mcp-postgresql /tmp/py-mcp && (cd /tmp/py-mcp && uv sync --frozen)
+
+# 3. Versión Rust
+cargo build --release
+
+# 4. Ejecutar
+python3 bench/bench.py /tmp/py-mcp target/release/postgres-mcp resultados.json
+
+# 5. Limpiar
+docker rm -f pg-bench
+```
+
+---
+
 ## 🧪 Desarrollo
 
 ```bash
@@ -309,4 +365,6 @@ src/
 ├── config.rs   # variables de entorno → PgConnectOptions
 ├── db.rs       # pool sqlx y conversión fila → JSON
 └── server.rs   # tools MCP (get_schema, execute_query) y validación
+bench/
+└── bench.py    # benchmark Python vs Rust
 ```
