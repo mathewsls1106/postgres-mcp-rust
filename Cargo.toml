@@ -2,5 +2,24 @@
 name = "postgres-mcp"
 version = "0.1.0"
 edition = "2024"
+description = "Servidor MCP de solo lectura para PostgreSQL (rmcp + sqlx)"
 
 [dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dotenvy = "0.15"
+futures = "0.3"
+rmcp = { version = "3.16", features = ["server", "macros", "transport-io"] }
+rust_decimal = "1"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "uuid", "json", "rust_decimal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = "1"
+
+[profile.release]
+strip = true
+lto = "thin"
